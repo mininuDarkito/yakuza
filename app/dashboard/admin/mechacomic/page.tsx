@@ -162,14 +162,14 @@ export default function MechaComicDashboard() {
     if (!url) return;
     setLoading(true);
     const id = toast.loading("Analisando série (isso pode demorar um pouco)...");
-    
+
     try {
       const res = await fetch('/api/admin/mechacomic/series', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url })
       });
-      
+
       const data = await res.json();
       if (res.ok) {
         toast.success(`Série adicionada! ${data.chaptersAdded} capítulos encontrados.`, { id });
@@ -196,7 +196,7 @@ export default function MechaComicDashboard() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
       });
-      
+
       const data = await res.json();
       if (res.ok) {
         toast.success(data.message || "Sessão renovada com sucesso!", { id });
@@ -382,7 +382,7 @@ export default function MechaComicDashboard() {
           </h1>
           <p className="text-muted-foreground">Adicione e gerencie séries para extração automática.</p>
         </div>
-        
+
         <div className="flex items-center gap-3">
           {checkingAuth ? (
             <div className="flex items-center gap-2 text-xs text-muted-foreground animate-pulse">
@@ -420,50 +420,50 @@ export default function MechaComicDashboard() {
                 Renovar Sessão
               </Button>
             </DialogTrigger>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Renovar Sessão MechaComic</DialogTitle>
-              <DialogDescription>
-                O login será feito de forma invisível pelo servidor e não ficará salvo no banco de dados.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-4 py-4">
-              <div className="space-y-2">
-                <Label>Email</Label>
-                <Input 
-                  type="email" 
-                  placeholder="Seu email do MechaComic" 
-                  value={email} 
-                  onChange={(e) => setEmail(e.target.value)} 
-                  disabled={loggingIn}
-                />
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Renovar Sessão MechaComic</DialogTitle>
+                <DialogDescription>
+                  O login será feito de forma invisível pelo servidor e não ficará salvo no banco de dados.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-4 py-4">
+                <div className="space-y-2">
+                  <Label>Email</Label>
+                  <Input
+                    type="email"
+                    placeholder="Seu email do MechaComic"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    disabled={loggingIn}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Senha</Label>
+                  <Input
+                    type="password"
+                    placeholder="Sua senha secreta"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    disabled={loggingIn}
+                  />
+                </div>
               </div>
-              <div className="space-y-2">
-                <Label>Senha</Label>
-                <Input 
-                  type="password" 
-                  placeholder="Sua senha secreta" 
-                  value={password} 
-                  onChange={(e) => setPassword(e.target.value)} 
-                  disabled={loggingIn}
-                />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setAuthOpen(false)} disabled={loggingIn}>Cancelar</Button>
-              <Button onClick={handleLogin} disabled={loggingIn || !email || !password}>
-                {loggingIn && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                Autenticar
-              </Button>
-            </DialogFooter>
-          </DialogContent>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setAuthOpen(false)} disabled={loggingIn}>Cancelar</Button>
+                <Button onClick={handleLogin} disabled={loggingIn || !email || !password}>
+                  {loggingIn && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                  Autenticar
+                </Button>
+              </DialogFooter>
+            </DialogContent>
           </Dialog>
         </div>
       </div>
 
       <div className="flex gap-2 p-4 bg-accent/50 rounded-lg border">
-        <Input 
-          placeholder="https://mechacomic.jp/books/..." 
+        <Input
+          placeholder="https://mechacomic.jp/books/..."
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           disabled={loading}
@@ -477,8 +477,8 @@ export default function MechaComicDashboard() {
 
       <div className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-        <Input 
-          placeholder="Buscar série pelo nome..." 
+        <Input
+          placeholder="Buscar série pelo nome..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="pl-10 bg-accent/30 border-zinc-800"
