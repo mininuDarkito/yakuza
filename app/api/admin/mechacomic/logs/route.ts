@@ -3,17 +3,20 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/db';
 
+const ERROR_KEYWORDS = ['error', 'failed', 'exception', 'not-found'];
+
 export async function GET(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session || !session.user || session.user.role !== 'admin') {
+    if (!session?.user || session.user.role !== 'admin') {
       return NextResponse.json({ error: 'Acesso negado' }, { status: 401 });
     }
 
     const { searchParams } = new URL(req.url);
     const search = searchParams.get('search')?.trim() || '';
-    const level = searchParams.get('level') || 'error';
-    const take = Number(searchParams.get('take') || 50);
+    const level = searchParams.get('level') || 'all';
+    const rawTake = Number(searchParams.get('take') || 50);
+    const take = Number.isFinite(rawTake) && rawTake > 0 ? Math.min(rawTake, 200) : 50;
 
     const logs = await prisma.activity_logs.findMany({
       where: {
@@ -22,34 +25,42 @@ export async function GET(req: Request) {
       include: {
         users: {
           select: {
+            discord_id: true,
             discord_username: true,
+            discord_avatar: true,
           },
         },
       },
       orderBy: {
         created_at: 'desc',
       },
-      take: 100,
+      take: 200,
     });
 
-    const filtered = logs.filter((log) => {
-      const detailText = JSON.stringify(log.details || {}).toLowerCase();
-      const actionText = String(log.action || '').toLowerCase();
-      const userText = String(log.users?.discord_username || '').toLowerCase();
+    const filtered = logs
+      .filter((log) => {
+        const detailsObj = (log.details || {}) as Record<string, unknown>;
+        const detailText = JSON.stringify(detailsObj).toLowerCase();
+        const actionText = String(log.action || '').toLowerCase();
+        const userText = String(log.users?.discord_username || '').toLowerCase();
 
-      if (level === 'error') {
-        const isError = actionText.includes('error') || detailText.includes('error');
-        if (!isError) return false;
-      }
+        if (level === 'error') {
+          const isError =
+            ERROR_KEYWORDS.some((kw) => actionText.includes(kw)) ||
+            Boolean(detailsObj.error) ||
+            Boolean(detailsObj.errorMessage);
+          if (!isError) return false;
+        }
 
-      if (!search) return true;
-      const needle = search.toLowerCase();
-      return (
-        actionText.includes(needle) ||
-        detailText.includes(needle) ||
-        userText.includes(needle)
-      );
-    }).slice(0, take);
+        if (!search) return true;
+        const needle = search.toLowerCase();
+        return (
+          actionText.includes(needle) ||
+          detailText.includes(needle) ||
+          userText.includes(needle)
+        );
+      })
+      .slice(0, take);
 
     return NextResponse.json({ logs: filtered });
   } catch (error: any) {

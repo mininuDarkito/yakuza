@@ -5,10 +5,27 @@ import { prisma } from '@/lib/db';
 import { getSeriesInfo } from '@/lib/mechacomic/engine';
 import { MechaConfigService } from '@/lib/mechacomic/config-service';
 import { createMechaComicLog } from '@/lib/mechacomic/logger';
+import { setSeriesAutoMode } from '@/lib/mechacomic/download-queue';
+import { isValidMechaComicUrl, normalizeMechaComicUrl } from '@/lib/mechacomic/utils';
+
+const repairingSeriesIds = new Set<string>();
+
+async function requireAdmin() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user || session.user.role !== 'admin') {
+    return null;
+  }
+  return session;
+}
 
 export async function GET() {
   try {
-    const series = await (prisma as any).mecha_series.findMany({
+    const session = await requireAdmin();
+    if (!session) {
+      return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+    }
+
+    const series = await prisma.mecha_series.findMany({
       orderBy: { created_at: 'desc' },
       select: {
         id: true,
@@ -26,16 +43,27 @@ export async function GET() {
       }
     });
 
-    // Auto-repara capas ausentes em segundo plano para não travar a API
-    const itemsNeedingRepair = series.filter((item: any) => !item.cover_url || item.cover_url.includes('img_not_available') || item.cover_url.includes('re-ogp_logo'));
+    // Auto-repara capas ausentes em segundo plano sem duplicar execuções simultâneas
+    const itemsNeedingRepair = series.filter(
+      (item) =>
+        (!item.cover_url ||
+          item.cover_url.includes('img_not_available') ||
+          item.cover_url.includes('re-ogp_logo')) &&
+        !repairingSeriesIds.has(item.id)
+    );
+
     if (itemsNeedingRepair.length > 0) {
+      for (const item of itemsNeedingRepair) {
+        repairingSeriesIds.add(item.id);
+      }
+
       (async () => {
         for (const item of itemsNeedingRepair) {
           try {
             console.log(`[Auto-repair BG] Atualizando capa da série: ${item.title}`);
             const info = await getSeriesInfo(item.url);
             if (info && info.cover_url) {
-              await (prisma as any).mecha_series.update({
+              await prisma.mecha_series.update({
                 where: { id: item.id },
                 data: { cover_url: info.cover_url }
               });
@@ -43,13 +71,15 @@ export async function GET() {
             }
           } catch (e) {
             console.error(`[Auto-repair BG] Erro ao atualizar capa da série ${item.id}:`, e);
+          } finally {
+            repairingSeriesIds.delete(item.id);
           }
         }
       })().catch(() => {});
     }
 
-    const session = await MechaConfigService.getConfig('playwright_session');
-    const hasAuth = !!session;
+    const playwrightSession = await MechaConfigService.getConfig('playwright_session');
+    const hasAuth = !!playwrightSession;
 
     return NextResponse.json({ series, hasAuth });
   } catch (error: any) {
@@ -59,72 +89,76 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  let session = null;
+  let userId: string | undefined;
   let requestUrl = '';
 
   try {
-    session = await getServerSession(authOptions);
+    const session = await requireAdmin();
+    if (!session) {
+      return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+    }
+    userId = session.user.id;
+
     const body = await req.json();
-    requestUrl = body.url;
-    if (!requestUrl || !requestUrl.includes('mechacomic.jp')) {
-      return NextResponse.json({ error: 'URL inválida.' }, { status: 400 });
+    const rawUrl = String(body?.url || '').trim();
+    if (!rawUrl || !isValidMechaComicUrl(rawUrl)) {
+      return NextResponse.json(
+        { error: 'URL inválida. Informe uma URL HTTPS válida do domínio mechacomic.jp.' },
+        { status: 400 }
+      );
     }
 
-    // Verifica se já existe
-    const existing = await (prisma as any).mecha_series.findUnique({ where: { url: requestUrl } });
+    requestUrl = normalizeMechaComicUrl(rawUrl);
+
+    const existing = await prisma.mecha_series.findUnique({ where: { url: requestUrl } });
     if (existing) {
-      if (session?.user?.id) {
-        await createMechaComicLog(session.user.id, 'series-add-duplicate', {
-          url: requestUrl,
-        });
-      }
+      await createMechaComicLog(userId, 'series-add-duplicate', { url: requestUrl });
       return NextResponse.json({ error: 'Série já está sendo monitorada.' }, { status: 400 });
     }
 
-    // Scrape series info
-    console.log("Scraping series info from: ", requestUrl);
+    console.log('Scraping series info from:', requestUrl);
     const info = await getSeriesInfo(requestUrl);
     if (!info || !info.title) {
-      return NextResponse.json({ error: 'Falha ao buscar informações da série.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Falha ao buscar informações da série.' },
+        { status: 400 }
+      );
     }
 
-    // Create series
-    const series = await (prisma as any).mecha_series.create({
+    const series = await prisma.mecha_series.create({
       data: {
         url: requestUrl,
         title: info.title,
-        cover_url: info.cover_url
+        cover_url: info.cover_url || null
       }
     });
 
-    if (session?.user?.id) {
-      await createMechaComicLog(session.user.id, 'series-add', {
-        seriesId: series.id,
-        title: info.title,
-        url: requestUrl,
-      });
-    }
+    await createMechaComicLog(userId, 'series-add', {
+      seriesId: series.id,
+      title: info.title,
+      url: requestUrl,
+    });
 
-    // Create chapters
-    for (const chapter of info.chapters) {
-      await (prisma as any).mecha_chapters.create({
-        data: {
+    if (info.chapters.length > 0) {
+      await prisma.mecha_chapters.createMany({
+        data: info.chapters.map((chapter) => ({
           series_id: series.id,
-          mecha_id: chapter.id,
+          mecha_id: String(chapter.id),
           chapter_url: `https://mechacomic.jp/chapters/${chapter.id}`,
           chapter_number: chapter.number,
           chapter_title: chapter.title,
           status: chapter.status,
           cost: chapter.cost
-        }
+        })),
+        skipDuplicates: true
       });
     }
 
     return NextResponse.json({ series, chaptersAdded: info.chapters.length });
   } catch (error: any) {
     console.error('Erro ao adicionar série MechaComic:', error);
-    if (session?.user?.id) {
-      await createMechaComicLog(session.user.id, 'series-add-error', {
+    if (userId) {
+      await createMechaComicLog(userId, 'series-add-error', {
         url: requestUrl,
         error: error.message,
       });
@@ -135,19 +169,58 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
+    const session = await requireAdmin();
+    if (!session) {
+      return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+    }
+
     const { id, title } = await req.json();
-    if (!id || !title) {
+    if (!id || !title?.trim()) {
       return NextResponse.json({ error: 'ID e título são obrigatórios.' }, { status: 400 });
     }
 
-    const updated = await (prisma as any).mecha_series.update({
+    const updated = await prisma.mecha_series.update({
       where: { id },
-      data: { title }
+      data: { title: title.trim(), updated_at: new Date() }
     });
 
     return NextResponse.json(updated);
   } catch (error: any) {
     console.error('Erro ao atualizar série:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  try {
+    const session = await requireAdmin();
+    if (!session) {
+      return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+    if (!id) {
+      return NextResponse.json({ error: 'ID da série é obrigatório.' }, { status: 400 });
+    }
+
+    const deleted = await prisma.mecha_series.delete({
+      where: { id },
+      select: { id: true, title: true, url: true }
+    });
+
+    // Remove o ID da lista de séries desabilitadas do modo automático, se houver
+    await setSeriesAutoMode(deleted.id, true).catch(() => {});
+
+    await createMechaComicLog(session.user.id, 'series-delete', {
+      seriesId: deleted.id,
+      title: deleted.title,
+      url: deleted.url,
+    });
+
+    return NextResponse.json({ success: true, deleted });
+  } catch (error: any) {
+    console.error('Erro ao excluir série MechaComic:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

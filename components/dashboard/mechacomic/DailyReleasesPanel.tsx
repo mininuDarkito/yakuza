@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Download, Loader2, CalendarDays, ExternalLink, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { normalizeCoverUrl } from "@/lib/mechacomic/utils";
 
 interface NewChapter {
   id: string;
@@ -24,6 +25,7 @@ interface NewChapter {
 interface DailyReleasesPanelProps {
   chapters: NewChapter[];
   onRefresh: () => void;
+  autoModeEnabled?: boolean;
 }
 
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
@@ -36,11 +38,9 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 function ChapterCard({ chapter, onRefresh }: { chapter: NewChapter; onRefresh: () => void }) {
   const [downloading, setDownloading] = useState(false);
   const [sendingDiscord, setSendingDiscord] = useState(false);
-  const cover = chapter.series.cover_url?.startsWith("//")
-    ? `https:${chapter.series.cover_url}`
-    : chapter.series.cover_url;
+  const cover = normalizeCoverUrl(chapter.series.cover_url);
 
-  const latestDownload = chapter.downloads?.[chapter.downloads.length - 1];
+  const latestDownload = chapter.downloads?.[0];
   const statusInfo = STATUS_LABELS[chapter.status || ""] || null;
 
   const chapterFull = `${chapter.chapter_number || ""} ${chapter.chapter_title ? "- " + chapter.chapter_title : ""}`.trim();
@@ -68,7 +68,8 @@ function ChapterCard({ chapter, onRefresh }: { chapter: NewChapter; onRefresh: (
   };
 
   const handleCopyDiscord = () => {
-    const text = `Série: [${chapter.series.title}](${cover})\n\nCap: ${chapterFull}\n\nLink Drive: ${latestDownload?.drive_link}`;
+    const titleLine = cover ? `[${chapter.series.title}](${cover})` : chapter.series.title;
+    const text = `serie: ${titleLine}\ncap: ${chapterFull}\n\nlink drive: ${latestDownload?.drive_link}`;
     navigator.clipboard.writeText(text);
     toast.success("Mensagem copiada para o Discord!");
   };
@@ -184,7 +185,11 @@ function ChapterCard({ chapter, onRefresh }: { chapter: NewChapter; onRefresh: (
   );
 }
 
-export function DailyReleasesPanel({ chapters, onRefresh }: DailyReleasesPanelProps) {
+export function DailyReleasesPanel({
+  chapters,
+  onRefresh,
+  autoModeEnabled = false,
+}: DailyReleasesPanelProps) {
   if (chapters.length === 0) return null;
 
   return (
@@ -201,7 +206,11 @@ export function DailyReleasesPanel({ chapters, onRefresh }: DailyReleasesPanelPr
             {chapters.length}
           </span>
         </div>
-        <p className="text-[10px] text-zinc-500 uppercase font-bold">Sync automático · Meia-noite JST</p>
+        <p className="text-[10px] text-zinc-500 uppercase font-bold">
+          {autoModeEnabled
+            ? "Sync + Download + Discord automático · Meia-noite JST"
+            : "Sync automático · Meia-noite JST"}
+        </p>
       </div>
 
       {/* Chapters list */}

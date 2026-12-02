@@ -1,32 +1,53 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { BookOpen, Users, Download, Loader2, CheckCircle2, Pencil, CalendarDays, ExternalLink, Copy, Send, Layers } from "lucide-react";
+import { BookOpen, Users, Download, Loader2, Pencil, CalendarDays, ExternalLink, Copy, Send, Trash2, Zap, ZapOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { normalizeCoverUrl } from "@/lib/mechacomic/utils";
 
 interface SeriesCardProps {
   series: any;
   groups?: any[];
+  globalAutoEnabled?: boolean;
+  seriesAutoEnabled?: boolean;
+  onToggleSeriesAuto?: (nextEnabled: boolean) => Promise<void>;
   onUpdate?: () => void;
 }
 
-export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
+const DAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const MAX_POLL_DURATION_MS = 5 * 60 * 1000;
+
+export function SeriesCard({
+  series,
+  groups = [],
+  globalAutoEnabled = false,
+  seriesAutoEnabled = true,
+  onToggleSeriesAuto,
+  onUpdate,
+}: SeriesCardProps) {
   const router = useRouter();
   const [chapterNum, setChapterNum] = useState("");
+  const [lastDownloadedNum, setLastDownloadedNum] = useState("");
   const [loading, setLoading] = useState(false);
+  const [togglingAuto, setTogglingAuto] = useState(false);
   const [driveLink, setDriveLink] = useState<string | null>(null);
   const [completedChapter, setCompletedChapter] = useState<any>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Edit Name
   const [editOpen, setEditOpen] = useState(false);
   const [newTitle, setNewTitle] = useState(series.title);
   const [updating, setUpdating] = useState(false);
+
+  // Delete Series
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   // Schedule
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -41,17 +62,33 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
   // Direct Discord sending
   const [sendingDiscord, setSendingDiscord] = useState(false);
 
-  const DAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearPoll = () => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+
+  const coverUrl = normalizeCoverUrl(series.cover_url);
 
   const toggleDay = (day: number) => {
-    setSelectedDays(prev =>
-      prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
+    setSelectedDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
     );
   };
 
   const toggleGroup = (groupId: string) => {
-    setSelectedGroupIds(prev =>
-      prev.includes(groupId) ? prev.filter(id => id !== groupId) : [...prev, groupId]
+    setSelectedGroupIds((prev) =>
+      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId]
     );
   };
 
@@ -66,7 +103,11 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
         body: JSON.stringify({ seriesId: series.id, days: selectedDays })
       });
       if (res.ok) {
-        toast.success(selectedDays.length > 0 ? `Agendamento salvo! (${selectedDays.map(d => DAY_LABELS[d]).join(', ')})` : 'Agendamento removido.');
+        toast.success(
+          selectedDays.length > 0
+            ? `Agendamento salvo! (${selectedDays.map((d) => DAY_LABELS[d]).join(', ')})`
+            : 'Agendamento removido.'
+        );
         setScheduleOpen(false);
         if (onUpdate) onUpdate();
       } else {
@@ -105,6 +146,13 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
     }
   };
 
+  const getCompletedChapterLabel = () => {
+    const num = completedChapter?.chapter_number || '';
+    const title = completedChapter?.chapter_title || '';
+    const combined = `${num} ${title ? '- ' + title : ''}`.trim();
+    return combined || `Capítulo ${lastDownloadedNum || chapterNum}`;
+  };
+
   const handleSendToDiscordChannel = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -113,8 +161,7 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
     setSendingDiscord(true);
     const toastId = toast.loading("Enviando mensagem para o(s) canal(is) do Discord...");
     try {
-      const cover = series.cover_url?.startsWith("//") ? `https:${series.cover_url}` : series.cover_url;
-      const chapterFull = `${completedChapter?.chapter_number || ''} ${completedChapter?.chapter_title ? '- ' + completedChapter.chapter_title : ''}`.trim() || `Capítulo ${chapterNum}`;
+      const chapterFull = getCompletedChapterLabel();
 
       const res = await fetch('/api/admin/mechacomic/send-discord', {
         method: 'POST',
@@ -122,7 +169,7 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
         body: JSON.stringify({
           seriesId: series.id,
           seriesTitle: series.title,
-          coverUrl: cover,
+          coverUrl,
           chapterFullTitle: chapterFull,
           driveLink,
           groupIds: series.grupo_ids || []
@@ -142,25 +189,29 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
     }
   };
 
-  const handleQuickDownload = async (e: React.MouseEvent) => {
+  const handleQuickDownload = async (e: React.MouseEvent | React.KeyboardEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!chapterNum.trim()) return;
+    const targetChapter = chapterNum.trim();
+    if (!targetChapter) return;
 
+    clearPoll();
     setLoading(true);
     setDriveLink(null);
-    const toastId = toast.loading(`Buscando capítulo ${chapterNum}...`);
+    setCompletedChapter(null);
+    setLastDownloadedNum(targetChapter);
+    const toastId = toast.loading(`Buscando capítulo ${targetChapter}...`);
 
     try {
       const resSearch = await fetch("/api/admin/mechacomic/download/quick", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ seriesId: series.id, chapterNumber: chapterNum })
+        body: JSON.stringify({ seriesId: series.id, chapterNumber: targetChapter })
       });
 
       const dataSearch = await resSearch.json();
       if (!resSearch.ok) {
-        toast.error(dataSearch.error, { id: toastId });
+        toast.error(dataSearch.error || "Capítulo não encontrado", { id: toastId });
         setLoading(false);
         return;
       }
@@ -180,7 +231,15 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
         return;
       }
 
-      const poll = setInterval(async () => {
+      const startedAt = Date.now();
+      pollRef.current = setInterval(async () => {
+        if (Date.now() - startedAt > MAX_POLL_DURATION_MS) {
+          clearPoll();
+          toast.error("Tempo limite de acompanhamento excedido. Verifique na página da série.", { id: toastId });
+          setLoading(false);
+          return;
+        }
+
         try {
           const resPoll = await fetch(`/api/admin/mechacomic/downloads?chapterId=${dataSearch.chapterId}`);
           if (!resPoll.ok) return;
@@ -189,22 +248,21 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
 
           if (dlStatus) {
             if (dlStatus.status === "completed") {
-              clearInterval(poll);
+              clearPoll();
               toast.success("Download concluído com sucesso!", { id: toastId });
               setDriveLink(dlStatus.drive_link);
-              setCompletedChapter(dlStatus.chapter);
+              setCompletedChapter(dlStatus.chapter || null);
               setLoading(false);
               setChapterNum("");
             } else if (dlStatus.status === "failed") {
-              clearInterval(poll);
-              toast.error(`Falha: ${dlStatus.error}`, { id: toastId });
+              clearPoll();
+              toast.error(`Falha: ${dlStatus.error || 'Erro desconhecido'}`, { id: toastId });
               setLoading(false);
             }
           }
-        } catch (e) { }
+        } catch {}
       }, 3000);
-
-    } catch (err) {
+    } catch {
       toast.error("Erro interno ao baixar", { id: toastId });
       setLoading(false);
     }
@@ -213,14 +271,14 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
   const handleRename = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!newTitle.trim() || newTitle === series.title) return setEditOpen(false);
+    if (!newTitle.trim() || newTitle.trim() === series.title) return setEditOpen(false);
 
     setUpdating(true);
     try {
       const res = await fetch('/api/admin/mechacomic/series', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: series.id, title: newTitle })
+        body: JSON.stringify({ id: series.id, title: newTitle.trim() })
       });
 
       if (res.ok) {
@@ -231,10 +289,45 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
         const data = await res.json();
         toast.error(data.error || "Erro ao renomear");
       }
-    } catch (e) {
+    } catch {
       toast.error("Erro de conexão");
     } finally {
       setUpdating(false);
+    }
+  };
+
+  const handleDelete = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/admin/mechacomic/series?id=${encodeURIComponent(series.id)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        toast.success("Série removida com sucesso!");
+        setDeleteOpen(false);
+        if (onUpdate) onUpdate();
+      } else {
+        const data = await res.json();
+        toast.error(data.error || "Erro ao remover série");
+      }
+    } catch {
+      toast.error("Erro de conexão");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleToggleAutoClick = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!onToggleSeriesAuto || togglingAuto) return;
+    setTogglingAuto(true);
+    try {
+      await onToggleSeriesAuto(!seriesAutoEnabled);
+    } finally {
+      setTogglingAuto(false);
     }
   };
 
@@ -242,17 +335,17 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
     router.push(`/dashboard/admin/mechacomic/${series.id}`);
   };
 
-  const assignedGroups = groups.filter(g => (series.grupo_ids || []).includes(g.id));
+  const assignedGroups = groups.filter((g) => (series.grupo_ids || []).includes(g.id));
 
   return (
-    <Card 
+    <Card
       onClick={navigateToSeries}
       className="hover:border-primary transition-colors cursor-pointer h-full flex flex-col overflow-hidden group bg-zinc-950"
     >
       <div className="relative aspect-[3/4] w-full overflow-hidden bg-muted">
-        {series.cover_url ? (
-          <img 
-            src={series.cover_url} 
+        {coverUrl ? (
+          <img
+            src={coverUrl}
             alt={series.title}
             className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-300"
           />
@@ -262,16 +355,51 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
           </div>
         )}
 
-        {/* Botões de ação no hover: Agendar + Vincular Grupos + Editar */}
-        <div 
+        {/* Botão/Badge Tudo Automático por Série (canto superior esquerdo) */}
+        {onToggleSeriesAuto && (
+          <button
+            type="button"
+            onClick={handleToggleAutoClick}
+            disabled={togglingAuto}
+            title={
+              seriesAutoEnabled
+                ? globalAutoEnabled
+                  ? "Tudo Automático ATIVO nesta série (clique para mudar para Manual)"
+                  : "Série habilitada para Tudo Automático (ative o botão global no topo). Clique para mudar para Manual."
+                : "Série em modo MANUAL (não baixa/envia automaticamente). Clique para habilitar no Tudo Automático."
+            }
+            className={`absolute top-2 left-2 z-10 flex items-center gap-1 rounded-full border px-2 py-1 text-[9px] font-black uppercase backdrop-blur-md transition-all shadow-lg ${
+              seriesAutoEnabled
+                ? globalAutoEnabled
+                  ? "border-emerald-500/60 bg-emerald-500/25 text-emerald-200 hover:bg-emerald-500/40"
+                  : "border-zinc-600/70 bg-zinc-900/75 text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-200"
+                : "border-amber-500/60 bg-amber-500/25 text-amber-200 hover:bg-amber-500/40"
+            }`}
+          >
+            {togglingAuto ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : seriesAutoEnabled ? (
+              <Zap className={`w-3 h-3 ${globalAutoEnabled ? "fill-emerald-300 text-emerald-300" : ""}`} />
+            ) : (
+              <ZapOff className="w-3 h-3 text-amber-300" />
+            )}
+            {seriesAutoEnabled ? "Auto" : "Manual"}
+          </button>
+        )}
+
+        {/* Botões de ação no hover: Agendar + Vincular Grupos + Editar + Excluir */}
+        <div
           className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1.5"
           onClick={(e) => e.stopPropagation()}
         >
           {/* --- Agendar Dias --- */}
-          <Dialog open={scheduleOpen} onOpenChange={(open) => {
-            if (open) setSelectedDays(series.schedule_days || []);
-            setScheduleOpen(open);
-          }}>
+          <Dialog
+            open={scheduleOpen}
+            onOpenChange={(open) => {
+              if (open) setSelectedDays(series.schedule_days || []);
+              setScheduleOpen(open);
+            }}
+          >
             <DialogTrigger asChild>
               <Button size="icon" variant="secondary" className="w-8 h-8 rounded-full shadow-lg" title="Agendar Dias">
                 <CalendarDays className="w-4 h-4" />
@@ -290,6 +418,7 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
                   {DAY_LABELS.map((label, idx) => (
                     <button
                       key={idx}
+                      type="button"
                       onClick={() => toggleDay(idx)}
                       className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase transition-all ${
                         selectedDays.includes(idx)
@@ -321,10 +450,13 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
           </Dialog>
 
           {/* --- Vincular Grupos --- */}
-          <Dialog open={groupOpen} onOpenChange={(open) => {
-            if (open) setSelectedGroupIds(series.grupo_ids || []);
-            setGroupOpen(open);
-          }}>
+          <Dialog
+            open={groupOpen}
+            onOpenChange={(open) => {
+              if (open) setSelectedGroupIds(series.grupo_ids || []);
+              setGroupOpen(open);
+            }}
+          >
             <DialogTrigger asChild>
               <Button size="icon" variant="secondary" className="w-8 h-8 rounded-full shadow-lg" title="Vincular Grupos">
                 <Users className="w-4 h-4" />
@@ -384,7 +516,13 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
           </Dialog>
 
           {/* --- Editar nome --- */}
-          <Dialog open={editOpen} onOpenChange={setEditOpen}>
+          <Dialog
+            open={editOpen}
+            onOpenChange={(open) => {
+              if (open) setNewTitle(series.title);
+              setEditOpen(open);
+            }}
+          >
             <DialogTrigger asChild>
               <Button size="icon" variant="secondary" className="w-8 h-8 rounded-full shadow-lg" title="Editar Nome">
                 <Pencil className="w-4 h-4" />
@@ -399,8 +537,8 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
               </DialogHeader>
               <div className="py-4">
                 <Label>Nome da Obra</Label>
-                <Input 
-                  value={newTitle} 
+                <Input
+                  value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="Nome limpo da obra"
                   className="mt-2"
@@ -411,6 +549,37 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
                 <Button onClick={handleRename} disabled={updating || !newTitle.trim()}>
                   {updating && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                   Salvar
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* --- Excluir série --- */}
+          <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+            <DialogTrigger asChild>
+              <Button
+                size="icon"
+                variant="destructive"
+                className="w-8 h-8 rounded-full shadow-lg"
+                title="Excluir Série"
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+            </DialogTrigger>
+            <DialogContent onClick={(e) => e.stopPropagation()}>
+              <DialogHeader>
+                <DialogTitle>Excluir Série Monitorada</DialogTitle>
+                <DialogDescription>
+                  Tem certeza que deseja remover &ldquo;{series.title}&rdquo;? Todos os capítulos e histórico de downloads dessa série no banco serão removidos (os arquivos já enviados ao Google Drive não são apagados).
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setDeleteOpen(false)} disabled={deleting}>
+                  Cancelar
+                </Button>
+                <Button variant="destructive" onClick={handleDelete} disabled={deleting}>
+                  {deleting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                  Excluir
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -435,7 +604,7 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
       <CardHeader className="p-4 pb-2">
         <CardTitle className="text-lg line-clamp-2">{series.title}</CardTitle>
         <CardDescription className="text-xs truncate">{series.url}</CardDescription>
-        
+
         {/* Grupos Vinculados */}
         {assignedGroups.length > 0 ? (
           <div className="mt-2 flex flex-wrap gap-1">
@@ -460,7 +629,7 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
           </div>
         ) : null}
       </CardHeader>
-      
+
       <CardContent className="p-4 pt-0 mt-auto flex justify-between text-muted-foreground text-sm">
         <div className="flex items-center gap-1">
           <BookOpen className="w-4 h-4" />
@@ -473,23 +642,23 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
       </CardContent>
 
       {/* SEÇÃO DE DOWNLOAD RÁPIDO E AÇÕES DOS CAPÍTULOS BAIXADOS */}
-      <div 
+      <div
         className="mt-auto border-t border-white/10 p-3 bg-black/40 space-y-2"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex gap-2">
-          <Input 
-            placeholder="Nº Cap (ex: 3)" 
+          <Input
+            placeholder="Nº Cap (ex: 3)"
             className="h-8 text-xs font-bold bg-zinc-900 border-none"
             value={chapterNum}
             onChange={(e) => setChapterNum(e.target.value)}
             disabled={loading}
             onKeyDown={(e) => {
-              if (e.key === "Enter") handleQuickDownload(e as any);
+              if (e.key === "Enter") handleQuickDownload(e);
             }}
           />
-          <Button 
-            size="sm" 
+          <Button
+            size="sm"
             className="h-8 w-10 p-0 text-primary bg-primary/20 hover:bg-primary hover:text-primary-foreground"
             onClick={handleQuickDownload}
             disabled={loading || !chapterNum.trim()}
@@ -497,29 +666,27 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
           </Button>
         </div>
-        
+
         {driveLink && (
           <div className="flex flex-col gap-1.5 mt-2">
-            {/* BOTÃO 1: DRIVE */}
-            <a 
-              href={driveLink} 
-              target="_blank" 
-              rel="noopener noreferrer" 
+            <a
+              href={driveLink}
+              target="_blank"
+              rel="noopener noreferrer"
               className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 py-1.5 rounded-md transition-colors"
             >
               <ExternalLink className="h-4 w-4" /> DRIVE
             </a>
 
-            {/* BOTÃO 2: DISCORD (COPIAR MODELO) */}
             <Button
               size="sm"
               variant="outline"
               className="h-7 text-[10px] font-black uppercase text-zinc-300 border-zinc-700 bg-zinc-900/50 hover:bg-zinc-800 flex items-center justify-center gap-1.5"
               onClick={(e) => {
                 e.stopPropagation();
-                const cover = series.cover_url?.startsWith("//") ? `https:${series.cover_url}` : series.cover_url;
-                const chapterFull = `${completedChapter?.chapter_number || ''} ${completedChapter?.chapter_title ? '- ' + completedChapter.chapter_title : ''}`.trim() || `Capítulo ${chapterNum}`;
-                const text = `serie: [${series.title}](${cover || ''})\ncap: ${chapterFull}\n\nlink drive: ${driveLink}`;
+                const chapterFull = getCompletedChapterLabel();
+                const titleLine = coverUrl ? `[${series.title}](${coverUrl})` : series.title;
+                const text = `serie: ${titleLine}\ncap: ${chapterFull}\n\nlink drive: ${driveLink}`;
                 navigator.clipboard.writeText(text);
                 toast.success("Modelo de mensagem do Discord copiado!");
               }}
@@ -527,7 +694,6 @@ export function SeriesCard({ series, groups = [], onUpdate }: SeriesCardProps) {
               <Copy className="h-3 w-3" /> DISCORD (COPIAR)
             </Button>
 
-            {/* BOTÃO 3: ENVIAR DIRETO PRO CANAL DO GRUPO */}
             <Button
               size="sm"
               className="h-7 text-[10px] font-black uppercase text-indigo-300 bg-indigo-500/20 border border-indigo-500/40 hover:bg-indigo-500 hover:text-white flex items-center justify-center gap-1.5 transition-colors"

@@ -1,15 +1,18 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { SeriesCard } from "@/components/dashboard/mechacomic/SeriesCard";
 import { DailyReleasesPanel } from "@/components/dashboard/mechacomic/DailyReleasesPanel";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Bot, Plus, Loader2, KeyRound, RefreshCw, Search, ExternalLink, User, Clock, Image } from "lucide-react";
+import { Bot, Plus, Loader2, KeyRound, RefreshCw, Search, ExternalLink, User, Image, Zap } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { formatDiscordAvatarUrl, normalizeCoverUrl } from "@/lib/mechacomic/utils";
+
+const DAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
 export default function MechaComicDashboard() {
   const [url, setUrl] = useState("");
@@ -29,12 +32,16 @@ export default function MechaComicDashboard() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
-  const [sessionInfo, setSessionInfo] = useState<{ isValid: boolean, points: string, username?: string } | null>(null);
+  const [sessionInfo, setSessionInfo] = useState<{ isValid: boolean; points: string; username?: string } | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(false);
 
-  // Daily releases
+  // Daily releases & Auto pipeline
   const [dailyChapters, setDailyChapters] = useState<any[]>([]);
-  const DAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const [autoModeEnabled, setAutoModeEnabled] = useState(false);
+  const [disabledAutoSeriesIds, setDisabledAutoSeriesIds] = useState<string[]>([]);
+  const [autoFilter, setAutoFilter] = useState<"all" | "auto" | "manual">("all");
+  const [loadingAutoMode, setLoadingAutoMode] = useState(true);
+  const [togglingAutoMode, setTogglingAutoMode] = useState(false);
 
   const toggleDayFilter = (day: number) => {
     setDayFilter((prev) =>
@@ -48,19 +55,25 @@ export default function MechaComicDashboard() {
   };
 
   const filteredSeries = useMemo(() => {
+    const disabledSet = new Set(disabledAutoSeriesIds);
     return [...seriesList]
       .filter((s) => s.title.toLowerCase().includes(search.toLowerCase()))
       .filter((s) =>
         dayFilter.length === 0 ||
         (s.schedule_days || []).some((day: number) => dayFilter.includes(day)),
       )
+      .filter((s) => {
+        if (autoFilter === "auto") return !disabledSet.has(s.id);
+        if (autoFilter === "manual") return disabledSet.has(s.id);
+        return true;
+      })
       .sort((a, b) => {
         const orderA = getScheduleOrder(a);
         const orderB = getScheduleOrder(b);
         if (orderA !== orderB) return orderA - orderB;
         return a.title.localeCompare(b.title);
       });
-  }, [seriesList, search, dayFilter]);
+  }, [seriesList, search, dayFilter, autoFilter, disabledAutoSeriesIds]);
 
   const checkSession = async () => {
     setCheckingAuth(true);
@@ -76,7 +89,7 @@ export default function MechaComicDashboard() {
       } else {
         setSessionInfo({ isValid: false, points: '0' });
       }
-    } catch (e) {
+    } catch {
       console.error("Erro ao verificar sessão.");
       setSessionInfo({ isValid: false, points: '0' });
     } finally {
@@ -103,23 +116,23 @@ export default function MechaComicDashboard() {
 
   const fetchDailyReleases = async () => {
     try {
-      // Busca capítulos de séries cujo last_auto_sync foi hoje
       const res = await fetch('/api/admin/mechacomic/daily-releases');
       if (res.ok) {
         const data = await res.json();
         setDailyChapters(data.chapters || []);
       }
-    } catch (e) {
+    } catch {
       // Silencioso — não quebra a página
     }
   };
 
-  const fetchLogs = async () => {
+  const fetchLogs = useCallback(async (searchOverride?: string) => {
     setLogsLoading(true);
     try {
       const params = new URLSearchParams();
-      if (logFilter.trim()) params.set('search', logFilter.trim());
-      if (showErrorsOnly) params.set('level', 'error');
+      const currentSearch = (searchOverride ?? logFilter).trim();
+      if (currentSearch) params.set('search', currentSearch);
+      params.set('level', showErrorsOnly ? 'error' : 'all');
       const res = await fetch(`/api/admin/mechacomic/logs?${params.toString()}`);
       const data = await res.json();
       if (res.ok) {
@@ -127,12 +140,12 @@ export default function MechaComicDashboard() {
       } else {
         toast.error(data.error || 'Erro ao carregar logs.');
       }
-    } catch (e) {
+    } catch {
       toast.error('Erro ao carregar logs.');
     } finally {
       setLogsLoading(false);
     }
-  };
+  }, [logFilter, showErrorsOnly]);
 
   const fetchGroups = async () => {
     try {
@@ -141,9 +154,71 @@ export default function MechaComicDashboard() {
         const data = await res.json();
         setAllGroups(Array.isArray(data) ? data : []);
       }
-    } catch (e) {
+    } catch {
       console.error("Erro ao carregar grupos.");
     }
+  };
+
+  const fetchAutoMode = async () => {
+    try {
+      const res = await fetch('/api/admin/mechacomic/auto-mode');
+      if (res.ok) {
+        const data = await res.json();
+        setAutoModeEnabled(Boolean(data.enabled));
+        setDisabledAutoSeriesIds(Array.isArray(data.disabledSeriesIds) ? data.disabledSeriesIds : []);
+      }
+    } catch {
+      console.error("Erro ao carregar configuração do modo automático.");
+    } finally {
+      setLoadingAutoMode(false);
+    }
+  };
+
+  const handleToggleAutoMode = async () => {
+    const nextValue = !autoModeEnabled;
+    setTogglingAutoMode(true);
+    try {
+      const res = await fetch('/api/admin/mechacomic/auto-mode', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextValue })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setAutoModeEnabled(Boolean(data.enabled));
+        setDisabledAutoSeriesIds(Array.isArray(data.disabledSeriesIds) ? data.disabledSeriesIds : []);
+        toast.success(
+          data.enabled
+            ? "Tudo Automático ATIVADO! Novos capítulos do sync diário serão baixados e enviados aos grupos no Discord."
+            : "Tudo Automático desativado. O sync diário apenas listará os novos capítulos."
+        );
+      } else {
+        toast.error(data.error || "Erro ao alterar modo automático.");
+      }
+    } catch {
+      toast.error("Erro de conexão ao alterar modo automático.");
+    } finally {
+      setTogglingAutoMode(false);
+    }
+  };
+
+  const handleToggleSeriesAutoMode = async (seriesId: string, nextEnabled: boolean, seriesTitle: string) => {
+    const res = await fetch('/api/admin/mechacomic/auto-mode', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seriesId, enabled: nextEnabled })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast.error(data.error || "Erro ao atualizar modo da série.");
+      return;
+    }
+    setDisabledAutoSeriesIds(Array.isArray(data.disabledSeriesIds) ? data.disabledSeriesIds : []);
+    toast.success(
+      nextEnabled
+        ? `"${seriesTitle}" incluída no Tudo Automático.`
+        : `"${seriesTitle}" definida como Manual (não baixará/enviará automaticamente).`
+    );
   };
 
   useEffect(() => {
@@ -151,7 +226,7 @@ export default function MechaComicDashboard() {
     fetchGroups();
     checkSession();
     fetchDailyReleases();
-    fetchLogs();
+    fetchAutoMode();
   }, []);
 
   useEffect(() => {
@@ -159,7 +234,7 @@ export default function MechaComicDashboard() {
   }, [showErrorsOnly]);
 
   const handleAdd = async () => {
-    if (!url) return;
+    if (!url.trim()) return;
     setLoading(true);
     const id = toast.loading("Analisando série (isso pode demorar um pouco)...");
 
@@ -167,7 +242,7 @@ export default function MechaComicDashboard() {
       const res = await fetch('/api/admin/mechacomic/series', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url })
+        body: JSON.stringify({ url: url.trim() })
       });
 
       const data = await res.json();
@@ -178,7 +253,7 @@ export default function MechaComicDashboard() {
       } else {
         toast.error(data.error || "Erro ao adicionar série", { id });
       }
-    } catch (e: any) {
+    } catch {
       toast.error("Erro de conexão", { id });
     } finally {
       setLoading(false);
@@ -203,11 +278,11 @@ export default function MechaComicDashboard() {
         setAuthOpen(false);
         setEmail("");
         setPassword("");
-        checkSession(); // Atualiza o status após login
+        checkSession();
       } else {
         toast.error(data.error || "Erro ao fazer login", { id });
       }
-    } catch (e) {
+    } catch {
       toast.error("Erro de conexão com o backend.", { id });
     } finally {
       setLoggingIn(false);
@@ -217,7 +292,11 @@ export default function MechaComicDashboard() {
   return (
     <div className="space-y-6">
       {/* Painel de lançamentos do dia */}
-      <DailyReleasesPanel chapters={dailyChapters} onRefresh={fetchDailyReleases} />
+      <DailyReleasesPanel
+        chapters={dailyChapters}
+        onRefresh={fetchDailyReleases}
+        autoModeEnabled={autoModeEnabled}
+      />
 
       <div className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-950 p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -229,6 +308,9 @@ export default function MechaComicDashboard() {
             <Input
               value={logFilter}
               onChange={(e) => setLogFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') fetchLogs();
+              }}
               placeholder="Buscar logs..."
               className="min-w-55 bg-zinc-900"
             />
@@ -239,7 +321,7 @@ export default function MechaComicDashboard() {
             >
               {showErrorsOnly ? 'Somente erros' : 'Mostrar todos'}
             </Button>
-            <Button size="sm" onClick={fetchLogs}>
+            <Button size="sm" onClick={() => fetchLogs()}>
               Atualizar
             </Button>
           </div>
@@ -256,9 +338,11 @@ export default function MechaComicDashboard() {
                 {logs.map((log) => {
                   const details = log.details || {};
                   const isDownloadCompleted = log.action === 'download-completed' && details.series;
-                  const profileIconUrl = details.user?.profileIcon && String(details.user.profileIcon).startsWith('http')
-                    ? String(details.user.profileIcon)
-                    : null;
+                  const profileIconUrl = formatDiscordAvatarUrl(
+                    log.users?.discord_id,
+                    details.user?.profileIcon || log.users?.discord_avatar
+                  );
+                  const thumbnailUrl = normalizeCoverUrl(details.series?.thumbnail);
 
                   return (
                     <div key={log.id} className="rounded-2xl border border-zinc-800 bg-zinc-950 p-3">
@@ -291,8 +375,8 @@ export default function MechaComicDashboard() {
                                   <p className="text-[10px] uppercase tracking-[0.2em] text-zinc-500">Série</p>
                                   <p className="font-black text-sm text-zinc-100">{details.series?.title || '—'}</p>
                                 </div>
-                                {details.series?.thumbnail && (
-                                  <img src={details.series.thumbnail} alt={details.series.title} className="h-14 w-14 rounded-xl object-cover" />
+                                {thumbnailUrl && (
+                                  <img src={thumbnailUrl} alt={details.series.title} className="h-14 w-14 rounded-xl object-cover" />
                                 )}
                               </div>
 
@@ -374,7 +458,7 @@ export default function MechaComicDashboard() {
         </div>
       </div>
 
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-black uppercase italic tracking-tighter flex items-center gap-2">
             <Bot className="w-8 h-8 text-primary" />
@@ -383,7 +467,27 @@ export default function MechaComicDashboard() {
           <p className="text-muted-foreground">Adicione e gerencie séries para extração automática.</p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant={autoModeEnabled ? "default" : "outline"}
+            onClick={handleToggleAutoMode}
+            disabled={loadingAutoMode || togglingAutoMode}
+            title="Quando ativo, o sync automático diário baixa os novos capítulos e envia o link do Drive direto para os grupos vinculados no Discord."
+            className={
+              autoModeEnabled
+                ? "gap-2 border border-emerald-500/60 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 font-black uppercase text-xs"
+                : "gap-2 border-zinc-700 text-zinc-400 hover:text-zinc-100 font-black uppercase text-xs"
+            }
+          >
+            {togglingAutoMode || loadingAutoMode ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Zap className={`w-4 h-4 ${autoModeEnabled ? "fill-emerald-400 text-emerald-400" : ""}`} />
+            )}
+            Tudo Automático: {autoModeEnabled ? "ON" : "OFF"}
+          </Button>
+
           {checkingAuth ? (
             <div className="flex items-center gap-2 text-xs text-muted-foreground animate-pulse">
               <Loader2 className="w-3 h-3 animate-spin" /> Verificando...
@@ -445,6 +549,9 @@ export default function MechaComicDashboard() {
                     placeholder="Sua senha secreta"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && email && password) handleLogin();
+                    }}
                     disabled={loggingIn}
                   />
                 </div>
@@ -466,10 +573,13 @@ export default function MechaComicDashboard() {
           placeholder="https://mechacomic.jp/books/..."
           value={url}
           onChange={(e) => setUrl(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && url.trim() && !loading) handleAdd();
+          }}
           disabled={loading}
           className="bg-background"
         />
-        <Button onClick={handleAdd} disabled={loading || !url}>
+        <Button onClick={handleAdd} disabled={loading || !url.trim()}>
           {loading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
           Adicionar
         </Button>
@@ -485,24 +595,47 @@ export default function MechaComicDashboard() {
         />
       </div>
 
-      <div className="flex flex-wrap gap-2 items-center">
-        <span className="text-[10px] uppercase tracking-[0.2em] text-zinc-500">Filtro de dia</span>
-        {DAY_LABELS.map((label, index) => (
-          <Button
-            key={label}
-            size="sm"
-            variant={dayFilter.includes(index) ? 'secondary' : 'outline'}
-            onClick={() => toggleDayFilter(index)}
-            className="h-8 px-3 text-[10px] font-black uppercase"
-          >
-            {label}
-          </Button>
-        ))}
-        {dayFilter.length > 0 && (
-          <Button size="sm" variant="ghost" onClick={() => setDayFilter([])} className="h-8 px-3 text-[10px] font-black uppercase">
-            Limpar
-          </Button>
-        )}
+      <div className="flex flex-wrap gap-4 items-center justify-between">
+        <div className="flex flex-wrap gap-2 items-center">
+          <span className="text-[10px] uppercase tracking-[0.2em] text-zinc-500">Filtro de dia</span>
+          {DAY_LABELS.map((label, index) => (
+            <Button
+              key={label}
+              size="sm"
+              variant={dayFilter.includes(index) ? 'secondary' : 'outline'}
+              onClick={() => toggleDayFilter(index)}
+              className="h-8 px-3 text-[10px] font-black uppercase"
+            >
+              {label}
+            </Button>
+          ))}
+          {dayFilter.length > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => setDayFilter([])} className="h-8 px-3 text-[10px] font-black uppercase">
+              Limpar
+            </Button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 items-center">
+          <span className="text-[10px] uppercase tracking-[0.2em] text-zinc-500 mr-1">Modo</span>
+          {(
+            [
+              { key: "all", label: "Todas" },
+              { key: "auto", label: "Automático" },
+              { key: "manual", label: "Manual" },
+            ] as const
+          ).map((item) => (
+            <Button
+              key={item.key}
+              size="sm"
+              variant={autoFilter === item.key ? 'secondary' : 'outline'}
+              onClick={() => setAutoFilter(item.key)}
+              className="h-8 px-3 text-[10px] font-black uppercase"
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
       </div>
 
       {fetching ? (
@@ -512,7 +645,17 @@ export default function MechaComicDashboard() {
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
           {filteredSeries.map((series) => (
-            <SeriesCard key={series.id} series={series} groups={allGroups} onUpdate={fetchSeries} />
+            <SeriesCard
+              key={series.id}
+              series={series}
+              groups={allGroups}
+              globalAutoEnabled={autoModeEnabled}
+              seriesAutoEnabled={!disabledAutoSeriesIds.includes(series.id)}
+              onToggleSeriesAuto={(nextEnabled) =>
+                handleToggleSeriesAutoMode(series.id, nextEnabled, series.title)
+              }
+              onUpdate={fetchSeries}
+            />
           ))}
           {seriesList.length === 0 ? (
             <div className="col-span-full py-12 text-center text-muted-foreground">

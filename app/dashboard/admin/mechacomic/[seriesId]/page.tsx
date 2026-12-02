@@ -1,14 +1,15 @@
 "use client";
 
-import { useState, useEffect, use } from "react";
+import { useState, useEffect, use, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Download, Loader2, Link as LinkIcon, RefreshCw, FileImage, ExternalLink, Copy, Send } from "lucide-react";
+import { ArrowLeft, Download, Loader2, Link as LinkIcon, RefreshCw, FileImage, ExternalLink, Copy, Send } from "lucide-react";
 import Link from "next/link";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { normalizeCoverUrl } from "@/lib/mechacomic/utils";
 
 export default function SeriesDetailsPage({ params }: { params: Promise<{ seriesId: string }> }) {
   const resolvedParams = use(params);
@@ -18,8 +19,9 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  const initialPage = parseInt(searchParams.get('page') || '1');
+  const initialPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
 
+  const [seriesInfo, setSeriesInfo] = useState<{ title: string; url?: string } | null>(null);
   const [chapters, setChapters] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -37,15 +39,15 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
     const toastId = toast.loading("Enviando para o(s) canal(is) do Discord...");
     try {
       const series = chapter.series;
-      const cover = series?.cover_url?.startsWith("//") ? `https:${series.cover_url}` : series?.cover_url;
+      const cover = normalizeCoverUrl(series?.cover_url);
       const chapterFull = `${chapter.chapter_number || ''} ${chapter.chapter_title ? '- ' + chapter.chapter_title : ''}`.trim() || `Capítulo ${chapter.chapter_number}`;
 
       const res = await fetch('/api/admin/mechacomic/send-discord', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          seriesId: seriesId,
-          seriesTitle: series?.title || 'Série',
+          seriesId,
+          seriesTitle: series?.title || seriesInfo?.title || 'Série',
           coverUrl: cover,
           chapterFullTitle: chapterFull,
           driveLink,
@@ -66,7 +68,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
     }
   };
 
-  const fetchPoints = async () => {
+  const fetchPoints = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/mechacomic/account');
       if (res.ok) {
@@ -76,50 +78,54 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
           username: data.username || undefined,
         });
       }
-    } catch (e) { }
-  };
+    } catch {}
+  }, []);
 
-  // Sincroniza a URL quando a página muda
-  const updatePage = (newPage: number) => {
-    const params = new URLSearchParams(searchParams.toString());
-    params.set('page', newPage.toString());
-    router.push(`${pathname}?${params.toString()}`);
-    setPage(newPage);
-    setLoading(true);
-  };
-
-  useEffect(() => {
-    fetchChapters();
-    fetchPoints();
-    const interval = setInterval(fetchChapters, 10000); // Polling simples
-    return () => clearInterval(interval);
-  }, [page]);
-
-  const fetchChapters = async () => {
+  const fetchChapters = useCallback(async () => {
     try {
       const res = await fetch(`/api/admin/mechacomic/chapters?seriesId=${seriesId}&page=${page}&limit=20&t=${Date.now()}`);
       if (res.ok) {
         const data = await res.json();
-        setChapters(data.chapters);
-        setTotalPages(data.totalPages);
-        setTotalChapters(data.total);
+        if (data.series) setSeriesInfo(data.series);
+        setChapters(data.chapters || []);
+        setTotalPages(Math.max(1, data.totalPages || 1));
+        setTotalChapters(data.total || 0);
       }
     } catch (e) {
       console.error(e);
     } finally {
       setLoading(false);
     }
+  }, [seriesId, page]);
+
+  const updatePage = (newPage: number) => {
+    const clamped = Math.max(1, Math.min(newPage, totalPages));
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('page', clamped.toString());
+    router.push(`${pathname}?${params.toString()}`);
+    setPage(clamped);
+    setLoading(true);
   };
 
+  useEffect(() => {
+    fetchChapters();
+    const interval = setInterval(fetchChapters, 10000);
+    return () => clearInterval(interval);
+  }, [fetchChapters]);
+
+  useEffect(() => {
+    fetchPoints();
+  }, [fetchPoints]);
+
   const toggleSelectAll = () => {
-    const allIdsOnPage = chapters.map(c => c.id);
-    const allSelected = allIdsOnPage.every(id => selectedIds.includes(id));
+    const allIdsOnPage = chapters.map((c) => c.id);
+    const allSelected = allIdsOnPage.every((id) => selectedIds.includes(id));
 
     if (allSelected) {
-      setSelectedIds(selectedIds.filter(id => !allIdsOnPage.includes(id)));
+      setSelectedIds(selectedIds.filter((id) => !allIdsOnPage.includes(id)));
     } else {
       const newSelected = [...selectedIds];
-      allIdsOnPage.forEach(id => {
+      allIdsOnPage.forEach((id) => {
         if (!newSelected.includes(id)) newSelected.push(id);
       });
       setSelectedIds(newSelected);
@@ -128,7 +134,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
 
   const toggleSelect = (id: string) => {
     if (selectedIds.includes(id)) {
-      setSelectedIds(selectedIds.filter(i => i !== id));
+      setSelectedIds(selectedIds.filter((i) => i !== id));
     } else {
       setSelectedIds([...selectedIds, id]);
     }
@@ -156,7 +162,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
         const data = await res.json();
         toast.error(data.error || "Erro ao iniciar download");
       }
-    } catch (e) {
+    } catch {
       toast.error("Erro de conexão");
     } finally {
       setDownloading(false);
@@ -175,19 +181,22 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
 
       if (res.ok) {
         const data = await res.json();
-        toast.success("Sincronização concluída!", { id: toastId });
-        if (data.points || data.username) {
-          setAccountInfo({
-            points: data.points || accountInfo.points,
-            username: data.username || accountInfo.username,
-          });
+        toast.success(
+          `Sincronização concluída! ${data.newChapters || 0} novo(s) capítulo(s).`,
+          { id: toastId }
+        );
+        if (data.points !== null && data.points !== undefined) {
+          setAccountInfo((prev) => ({
+            points: data.points,
+            username: data.username || prev.username,
+          }));
         }
         fetchChapters();
       } else {
         const data = await res.json();
         toast.error(data.error || "Erro na sincronização", { id: toastId });
       }
-    } catch (e) {
+    } catch {
       toast.error("Erro de conexão", { id: toastId });
     } finally {
       setSyncing(false);
@@ -196,11 +205,30 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <h1 className="text-3xl font-black uppercase italic tracking-tighter flex items-center gap-2">
-            Gerenciar Capítulos
-          </h1>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-4">
+          <Button asChild variant="outline" size="sm" className="gap-1.5">
+            <Link href="/dashboard/admin/mechacomic">
+              <ArrowLeft className="w-4 h-4" />
+              Voltar
+            </Link>
+          </Button>
+          <div>
+            <h1 className="text-2xl font-black uppercase italic tracking-tighter">
+              {seriesInfo?.title || "Gerenciar Capítulos"}
+            </h1>
+            {seriesInfo?.url && (
+              <a
+                href={seriesInfo.url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-muted-foreground hover:underline inline-flex items-center gap-1"
+              >
+                {seriesInfo.url}
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
           <div className="bg-zinc-900 border border-zinc-800 px-3 py-1 rounded-full flex items-center gap-2 shadow-inner">
             <div className="w-2 h-2 bg-primary rounded-full animate-pulse" />
             <span className="text-[10px] font-black uppercase text-zinc-400">Saldo Mecha:</span>
@@ -213,7 +241,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
             </Button>
           </div>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center space-x-2 bg-accent/50 p-2 rounded-lg border">
             <Switch id="stitch-mode" checked={stitchMode} onCheckedChange={setStitchMode} />
             <Label htmlFor="stitch-mode" className="flex items-center gap-1 cursor-pointer">
@@ -238,7 +266,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
             <tr>
               <th className="p-3 w-10">
                 <Checkbox
-                  checked={chapters.length > 0 && chapters.every(c => selectedIds.includes(c.id))}
+                  checked={chapters.length > 0 && chapters.every((c) => selectedIds.includes(c.id))}
                   onCheckedChange={toggleSelectAll}
                 />
               </th>
@@ -258,8 +286,9 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
                 <td colSpan={5} className="p-8 text-center text-muted-foreground">Nenhum capítulo encontrado.</td>
               </tr>
             ) : (
-              chapters.map(chapter => {
-                const latestDownload = chapter.downloads?.[chapter.downloads.length - 1];
+              chapters.map((chapter) => {
+                // chapters API retorna downloads ordenados por created_at desc (take: 1)
+                const latestDownload = chapter.downloads?.[0];
 
                 return (
                   <tr key={chapter.id} className="border-t border-zinc-900 hover:bg-zinc-900/50 transition-colors">
@@ -271,7 +300,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
                     </td>
                     <td className="p-3 font-medium">
                       <a href={chapter.chapter_url} target="_blank" rel="noreferrer" className="hover:underline flex items-center gap-2">
-                        {chapter.chapter_number} - {chapter.chapter_title}
+                        {chapter.chapter_number} {chapter.chapter_title ? `- ${chapter.chapter_title}` : ''}
                         <LinkIcon className="w-3 h-3 text-muted-foreground" />
                       </a>
                     </td>
@@ -305,9 +334,10 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
                             onClick={(e) => {
                               e.stopPropagation();
                               const series = chapter.series;
-                              const cover = series?.cover_url?.startsWith("//") ? `https:${series.cover_url}` : series?.cover_url;
+                              const cover = normalizeCoverUrl(series?.cover_url);
                               const chapterFull = `${chapter.chapter_number || ''} ${chapter.chapter_title ? '- ' + chapter.chapter_title : ''}`.trim() || `Capítulo ${chapter.chapter_number}`;
-                              const text = `serie: [${series?.title || 'Série'}](${cover || ''})\ncap: ${chapterFull}\n\nlink drive: ${latestDownload.drive_link}`;
+                              const titleLine = cover ? `[${series?.title || 'Série'}](${cover})` : (series?.title || 'Série');
+                              const text = `serie: ${titleLine}\ncap: ${chapterFull}\n\nlink drive: ${latestDownload.drive_link}`;
                               navigator.clipboard.writeText(text);
                               toast.success("Modelo de mensagem do Discord copiado!");
                             }}
@@ -332,7 +362,11 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
                           </Button>
                         </div>
                       )}
-                      {latestDownload?.status === 'failed' && <span className="text-red-500 text-[10px] font-black uppercase" title={latestDownload.error}>Erro</span>}
+                      {latestDownload?.status === 'failed' && (
+                        <span className="text-red-500 text-[10px] font-black uppercase" title={latestDownload.error}>
+                          Erro{latestDownload.error ? `: ${latestDownload.error.slice(0, 60)}` : ''}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -350,7 +384,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
             <Button
               variant="outline"
               size="sm"
-              disabled={page === 1}
+              disabled={page <= 1}
               onClick={() => updatePage(page - 1)}
               className="h-8 text-[10px] font-black uppercase"
             >
@@ -359,7 +393,7 @@ export default function SeriesDetailsPage({ params }: { params: Promise<{ series
             <Button
               variant="outline"
               size="sm"
-              disabled={page === totalPages}
+              disabled={page >= totalPages || totalChapters === 0}
               onClick={() => updatePage(page + 1)}
               className="h-8 text-[10px] font-black uppercase"
             >
